@@ -1,3 +1,21 @@
+// CineAgora — provider do Nuvio, portado p/ o addon King Cine (2026-12-06).
+// Origem: providers/cineagora.js do repo Ivadzf/ivadz-nuvio-repo (main).
+// Arquivo gerado (esbuild) a partir de src/cineagora/ — a adaptação abaixo
+// é mínima e está marcada com "King Cine".
+// Adaptação (igual ao padrão de providers/primeflix.js): getStreams aceita
+// um 5º argumento infoOverride {title, originalTitle, year} vindo do addon
+// (Cinemeta/TMDB — ver lib/meta.js). Com ele, o bloco TMDB (getMediaInfo)
+// é pulado e o objeto de mídia é montado a partir do infoOverride; sem
+// ele, vale o caminho original do plugin (TMDB via globalThis.TMDB_API_KEY).
+// Sem infoOverride: imdbId e alternativeTitles ficam indisponíveis, então
+// a busca usa só título (+ original) com ano exato — o match continua
+// validado por título+ano (findBestMatch, yearTolerance 0).
+// TMDB_API_KEY: só p/ o bloco TMDB, quando não há infoOverride. Sem a chave
+// e sem infoOverride, devolve [] limpo (erro capturado, sem quebrar).
+// Dependência: require("cheerio-without-node-native") — NÃO está no
+// package.json do piloto; precisa ser instalada antes do deploy.
+// Nenhuma credencial embutida.
+const { normalizeNumerals, titleVariants } = require('../lib/numerals'); // King Cine
 /** cineagora - gerado a partir de src/cineagora/ — não edite manualmente. */
 var __defProp = Object.defineProperty;
 var __defProps = Object.defineProperties;
@@ -42,7 +60,8 @@ var __async = (__this, __arguments, generator) => {
 // src/_blocks/slugify/index.mjs
 var COMBINING_MARKS = /[\u0300-\u036f]/g;
 var NON_ALPHANUMERIC = /[^a-z0-9]+/g;
-function normalizeText(text) {
+function normalizeText(text) { return normalizeNumerals(normalizeTextRaw(text)); } // King Cine: numeral extenso/romano
+function normalizeTextRaw(text) {
   if (typeof text !== "string") {
     throw new Error(`normalizeText espera uma string, recebeu ${typeof text}`);
   }
@@ -450,6 +469,30 @@ var LANGUAGE = "pt-BR";
 var BRAZIL = "BR";
 var ANIMATION_GENRE_ID = 16;
 var DORAMA_LANGUAGES = ["ko", "zh", "cn", "ja", "th"];
+
+// King Cine: monta o objeto de mídia que o extractor espera a partir do
+// infoOverride do addon. Só os campos lidos depois (title, originalTitle,
+// alternativeTitles, year, imdbId, mediaType) importam; kind não é lido
+// pelo extractor, e imdbId só existe se o addon passar (lib/meta.js hoje
+// não inclui — a busca cai no match por título+ano).
+function mediaFromOverride(request2) {
+  const info = request2.infoOverride;
+  const title = String((info && info.title) || "").trim();
+  if (!title) throw new Error("infoOverride sem título");
+  return {
+    tmdbId: String(request2.tmdbId).trim(),
+    mediaType: request2.mediaType,
+    kind: request2.mediaType === "tv" ? "series" : "movie",
+    title,
+    originalTitle: info.originalTitle ? String(info.originalTitle).trim() : title,
+    year: Number.isInteger(info.year) ? info.year : null,
+    imdbId: typeof info.imdbId === "string" && /^tt\d+$/.test(info.imdbId) ? info.imdbId : null,
+    alternativeTitles: [],
+    originalLanguage: info.originalLanguage || null,
+    originCountries: [],
+    genreIds: []
+  };
+}
 function getMediaInfo(request2) {
   return __async(this, null, function* () {
     const tmdbId = String(request2.tmdbId).trim();
@@ -758,7 +801,11 @@ function extractStreams(request2) {
       throw new Error("Temporada e epis\xF3dio devem ser inteiros positivos");
     }
     request2.stage = "TMDB";
-    const media = yield getMediaInfo(request2);
+    // King Cine: com infoOverride, pula o TMDB e monta a mídia a partir
+    // do que o addon já resolveu (ver lib/meta.js).
+    const media = request2.infoOverride
+      ? mediaFromOverride(request2)
+      : yield getMediaInfo(request2);
     const content = yield findContent(media, request2);
     if (!content) return [];
     request2.stage = "Op\xE7\xF5es";
@@ -791,11 +838,13 @@ function findContent(media, request2) {
   return __async(this, null, function* () {
     const pages = /* @__PURE__ */ new Map();
     const candidates = /* @__PURE__ */ new Map();
-    const queries = [media.imdbId, media.title, media.originalTitle, ...media.alternativeTitles].filter(Boolean);
+    const queries = [media.imdbId, ...titleVariants(media.title), ...titleVariants(media.originalTitle), ...media.alternativeTitles].filter(Boolean); // King Cine: variantes de numeral na busca
     const searched = /* @__PURE__ */ new Set();
     for (const query of queries) {
-      if (searched.has(normalizeText(query))) continue;
-      searched.add(normalizeText(query));
+      // King Cine: dedupe pela forma crua — variantes de numeral
+      // normalizam igual, mas a busca do site distingue.
+      if (searched.has(query.toLowerCase())) continue;
+      searched.add(query.toLowerCase());
       request2.stage = "Busca";
       const url = `${SOURCE_URL}/?${new URLSearchParams({ do: "search", subaction: "search", story: query })}`;
       const search = yield fetchPage(url);
@@ -891,9 +940,9 @@ function httpUrl(value, base) {
 }
 
 // src/cineagora/index.js
-function getStreams(tmdbId, mediaType, season, episode) {
+function getStreams(tmdbId, mediaType, season, episode, infoOverride) {
   return __async(this, null, function* () {
-    const request2 = { tmdbId, mediaType, season, episode, stage: "Entrada" };
+    const request2 = { tmdbId, mediaType, season, episode, stage: "Entrada", infoOverride };
     try {
       return sortByQuality(yield extractStreams(request2));
     } catch (error) {

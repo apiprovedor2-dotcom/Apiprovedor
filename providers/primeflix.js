@@ -1,4 +1,10 @@
-// PrimeFlix — provider do Nuvio.
+const { normalizeNumerals, titleVariants } = require('../lib/numerals');
+// PrimeFlix — provider do Nuvio (cópia do repo, com 1 adaptação p/ addon:
+// getStreams aceita um 5º argumento infoOverride {title, originalTitle,
+// year} vindo do Cinemeta/TMDB — ver lib/meta.js. Sem ele, o caminho
+// original do plugin (TMDB via globalThis.TMDB_API_KEY) continua valendo.
+// Nenhuma chave embutida: no addon, TMDB_API_KEY só vem de variável de
+// ambiente, se existir.
 //
 // Site: https://primeflix.sh/ (PT-BR, filmes e séries).
 // O player é o Playerjs 21.0.5, inicializado na própria página do
@@ -78,7 +84,8 @@ async function getTmdbInfo(tmdbId, mediaType) {
   };
 }
 
-function normalizeTitle(s) {
+function normalizeTitle(s) { return normalizeNumerals(normalizeTitleRaw(s)); }
+function normalizeTitleRaw(s) {
   return String(s || '')
     .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
     .toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
@@ -144,6 +151,9 @@ async function probeVvv(vvvUrl, referer) {
       headers: { 'User-Agent': UA, Referer: referer },
     });
     if (!res.ok) return null;
+    // Só status/url importam: cancela o corpo (playlist) p/ não
+    // segurar socket/buffer até o deadline do job (v0.9.29, OOM).
+    try { if (res.body) await res.body.cancel(); } catch (_) {}
     const finalUrl = res.url || vvvUrl;
     const name = decodeURIComponent(String(finalUrl).split('/').pop() || '');
     let quality = '';
@@ -152,26 +162,31 @@ async function probeVvv(vvvUrl, referer) {
     else if (/4k/i.test(name)) quality = '2160p';
     let audio = 'Dublado';
     if (/_leg_|legendado/i.test(name)) audio = 'Legendado';
-    else if (/_dub_|dublado|dual/i.test(name)) audio = 'Dublado';
-    return { quality: quality || '720p', audio };
+    // dual no nome do .m3u8 = áudio duplo (provado, ver cabeçalho)
+    // -> tipo 'dual' (v0.9.54, cartão Dual Áudio junto dos dublados).
+    else if (/dual/i.test(name)) audio = 'dual';
+    else if (/_dub_|dublado/i.test(name)) audio = 'Dublado';
+    return { quality, audio }; // v0.9.62: sem prova no nome = sem rótulo
   } catch (_) {
     return null;
   }
 }
 
-async function getStreams(tmdbId, mediaType, season, episode) {
+async function getStreams(tmdbId, mediaType, season, episode, infoOverride) {
   try {
     const isTv = mediaType === 'tv';
     const s = Number(season) || 1;
     const e = Number(episode) || 1;
 
-    const info = await getTmdbInfo(tmdbId, mediaType);
+    // No addon, título/ano vêm de fora (Cinemeta, ou TMDB se a variável
+    // TMDB_API_KEY existir) — ver lib/meta.js. Sem infoOverride, cai no
+    // caminho original do plugin (TMDB via globalThis.TMDB_API_KEY).
+    const info = infoOverride || await getTmdbInfo(tmdbId, mediaType);
 
-    let results = await searchPrime(info.title);
-    let ranked = rankResults(results, info.title, info.originalTitle);
-    if (!ranked.length && info.originalTitle && info.originalTitle !== info.title) {
-      results = await searchPrime(info.originalTitle);
-      ranked = rankResults(results, info.title, info.originalTitle);
+    let ranked = [];
+    for (const q of [...titleVariants(info.title), ...titleVariants(info.originalTitle)]) {
+      ranked = rankResults(await searchPrime(q), info.title, info.originalTitle);
+      if (ranked.length) break;
     }
     if (!ranked.length) return [];
 

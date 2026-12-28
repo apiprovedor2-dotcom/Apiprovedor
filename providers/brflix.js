@@ -1,3 +1,16 @@
+// BRFlix — provider do Nuvio, portado p/ o addon King Cine (2026-12-06).
+// Origem: providers/brflix.js do repo Ivadzf/ivadz-nuvio-repo (main).
+// Adaptação (mínima, igual ao padrão de providers/primeflix.js): getStreams
+// aceita um 5º argumento infoOverride {title, originalTitle, year} —
+// NÃO usado aqui: o BRFlix resolve só pelo tmdbId (o IMDb via TMDB é
+// opcional e já falha em silêncio sem a chave, ver getImdbId).
+// TMDB_API_KEY: só p/ o IMDb id (opcional). Sem a chave, o resolver roda
+// do mesmo jeito — sem ela NÃO devolve [] limpo por falta de chave, e sim
+// tenta resolver sem imdbId.
+// Chave embutida STREAM_KEY_HEX: só decodifica o payload AES-256-GCM do
+// resolver (não autentica nada; endpoint aberto). Aprovada pelo Davi —
+// mesma natureza da chave XOR do RedeCanais que o repo já usava.
+// Nenhuma outra credencial no arquivo.
 // BRFlix — provider do site BRFlix (SPA própria, PT-BR).
 //
 // O site resolve os streams no backend, sem login e sem captcha, num
@@ -339,7 +352,8 @@ function normalizeUrl(url) {
   return '';
 }
 
-async function getStreams(tmdbId, mediaType, season, episode) {
+async function getStreams(tmdbId, mediaType, season, episode, infoOverride) {
+  // infoOverride não usado: o BRFlix resolve só pelo tmdbId (ver header).
   try {
     const isTv = mediaType === 'tv';
     const s = Number(season) || 1;
@@ -371,11 +385,26 @@ async function getStreams(tmdbId, mediaType, season, episode) {
       if (!streamUrl) continue;
       const audio = c && c.dubbed === false ? 'Legendado' : 'Dublado';
       const quality = parseQuality(c);
-      const headers = {};
+      // Playback (v0.4.1): TODA stream sai com UA de navegador + Referer.
+      // Sem isso o player busca o .m3u8 com o UA padrão do ExoPlayer e o
+      // Cloudflare do /dynamic-proxy devolve HTML 403 — o player recebe
+      // HTML onde esperava #EXTM3U (ERROR_CODE_PARSING_MANIFEST_MALFORMED
+      // visto no AOTV, Dexter T2E3). O UA é o mesmo do MovieBox H5; o
+      // Referer é o do próprio site. Headers do candidate, se houver,
+      // entram por cima, mas nunca tiram o UA.
+      const headers = {
+        'User-Agent':
+          'Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Mobile Safari/537.36',
+        Referer: ORIGIN + '/',
+      };
       if (c && c.headers && typeof c.headers === 'object') {
         for (const k of Object.keys(c.headers)) {
-          if (typeof c.headers[k] === 'string') headers[k] = c.headers[k];
+          if (typeof c.headers[k] === 'string' && c.headers[k].trim()) headers[k] = c.headers[k];
         }
+      }
+      if (!headers['User-Agent'] || !String(headers['User-Agent']).trim()) {
+        headers['User-Agent'] =
+          'Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Mobile Safari/537.36';
       }
       out.push({
         name: 'BRFlix',
